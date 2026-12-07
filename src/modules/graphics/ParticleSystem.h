@@ -30,6 +30,7 @@
 #include "Quad.h"
 #include "Texture.h"
 #include "Buffer.h"
+#include "ParticleLighting.h"
 
 // STL
 #include <vector>
@@ -510,6 +511,55 @@ public:
 	 **/
 	void update(float dt);
 
+	/**
+	 * Enables or disables per-frame particle lighting contribution
+	 * accumulation. While enabled, update() rebuilds the batch-light table
+	 * every frame from the active particles and the configured light list.
+	 **/
+	void setParticleLightingEnabled(bool enable);
+	bool isParticleLightingEnabled() const;
+
+	/**
+	 * Sets the light sources evaluated by the particle lighting pass. Only
+	 * the first MAX_PARTICLE_LIGHTS sources are accepted per frame; the rest
+	 * are reported as rejected in the frame stats.
+	 **/
+	void setParticleLights(const std::vector<ParticleLightSource> &lights);
+	const std::vector<ParticleLightSource> &getParticleLights() const;
+
+	/**
+	 * Optional world-space cull rectangle (x, y, width, height). Particles
+	 * outside it are marked culled in the lighting table and do not
+	 * contribute. Disabled by default.
+	 **/
+	void setParticleLightingCullRect(float x, float y, float width, float height);
+	void clearParticleLightingCullRect();
+	bool hasParticleLightingCullRect() const;
+
+	/**
+	 * Walks the active particle list, computes each particle's normal from
+	 * its current orientation and accumulates the batch-light contribution
+	 * table for one frame. Called automatically by update() when lighting
+	 * is enabled; can also be called manually.
+	 **/
+	const ParticleLightingTable &updateParticleLighting();
+
+	/**
+	 * Returns the table produced by the most recent updateParticleLighting().
+	 **/
+	const ParticleLightingTable &getParticleLightingTable() const;
+
+	/**
+	 * Returns the frame counters and timing for the most recent lighting pass.
+	 **/
+	const ParticleLightingFrameStats &getParticleLightingFrameStats() const;
+
+	/**
+	 * Evaluates the lighting error between the merged table and an
+	 * independent double-precision per-particle reference.
+	 **/
+	ParticleLightingErrorReport evaluateParticleLightingError(double tolerance = 1.0e-2) const;
+
 	// Implements Drawable.
 	void draw(Graphics *gfx, const Matrix4 &m) override;
 
@@ -675,6 +725,15 @@ private:
 
 	VertexAttributesID vertexAttributesID;
 	Buffer *buffer;
+
+	// Particle lighting contribution accumulation (batch-light table).
+	ParticleLightingAccumulator lightingAccumulator;
+	std::vector<ParticleLightSource> lightingLights;
+	ParticleLightBatch lightingBatch;
+	bool particleLightingEnabled = false;
+	bool particleLightingCullRectEnabled = false;
+	float particleLightingCullRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	uint32 particleLightingBatchId = 0;
 
 	static StringMap<AreaSpreadDistribution, DISTRIBUTION_MAX_ENUM>::Entry distributionsEntries[];
 	static StringMap<AreaSpreadDistribution, DISTRIBUTION_MAX_ENUM> distributions;

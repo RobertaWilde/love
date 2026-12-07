@@ -703,6 +703,262 @@ int w_ParticleSystem_update(lua_State *L)
 	return 0;
 }
 
+// Particle lighting contribution accumulation bindings.
+
+static float pl_opt_number(lua_State *L, int tableIndex, const char *key, float fallback)
+{
+	lua_getfield(L, tableIndex, key);
+	float value = fallback;
+	if (lua_isnumber(L, -1))
+		value = (float)lua_tonumber(L, -1);
+	lua_pop(L, 1);
+	return value;
+}
+
+static bool pl_opt_boolean(lua_State *L, int tableIndex, const char *key, bool fallback)
+{
+	lua_getfield(L, tableIndex, key);
+	bool value = fallback;
+	if (lua_isboolean(L, -1))
+		value = lua_toboolean(L, -1) != 0;
+	lua_pop(L, 1);
+	return value;
+}
+
+static void pl_push_lighting_row(lua_State *L, const ParticleLightingRow &row)
+{
+	lua_createtable(L, 0, 10);
+	lua_pushinteger(L, (lua_Integer)row.batchId);
+	lua_setfield(L, -2, "batch");
+	lua_pushinteger(L, (lua_Integer)row.lightId);
+	lua_setfield(L, -2, "light");
+	lua_pushinteger(L, (lua_Integer)row.particleCount);
+	lua_setfield(L, -2, "count");
+	lua_pushinteger(L, (lua_Integer)row.culledCount);
+	lua_setfield(L, -2, "culled");
+	lua_pushnumber(L, row.contributionR);
+	lua_setfield(L, -2, "r");
+	lua_pushnumber(L, row.contributionG);
+	lua_setfield(L, -2, "g");
+	lua_pushnumber(L, row.contributionB);
+	lua_setfield(L, -2, "b");
+	lua_pushnumber(L, row.contribution);
+	lua_setfield(L, -2, "contribution");
+	lua_pushnumber(L, row.maxParticleContribution);
+	lua_setfield(L, -2, "max");
+}
+
+static void pl_push_lighting_table(lua_State *L, const ParticleLightingTable &table,
+	const ParticleLightingFrameStats &stats)
+{
+	lua_createtable(L, 0, 2);
+
+	lua_createtable(L, (int)table.rowCount(), 0);
+	for (size_t i = 0; i < table.rows().size(); ++i)
+	{
+		pl_push_lighting_row(L, table.rows()[i]);
+		lua_rawseti(L, -2, (lua_Integer)i + 1);
+	}
+	lua_setfield(L, -2, "rows");
+
+	lua_createtable(L, 0, 13);
+	lua_pushinteger(L, (lua_Integer)stats.frameIndex);
+	lua_setfield(L, -2, "frame");
+	lua_pushinteger(L, stats.batchCount);
+	lua_setfield(L, -2, "batches");
+	lua_pushinteger(L, stats.lightCount);
+	lua_setfield(L, -2, "lights");
+	lua_pushinteger(L, stats.inputLightCount);
+	lua_setfield(L, -2, "inputLights");
+	lua_pushinteger(L, stats.rejectedLightCount);
+	lua_setfield(L, -2, "rejectedLights");
+	lua_pushboolean(L, stats.lightCapExceeded);
+	lua_setfield(L, -2, "capExceeded");
+	lua_pushinteger(L, (lua_Integer)stats.particleTotal);
+	lua_setfield(L, -2, "particles");
+	lua_pushinteger(L, (lua_Integer)stats.particleEvaluated);
+	lua_setfield(L, -2, "evaluated");
+	lua_pushinteger(L, (lua_Integer)stats.particleCulled);
+	lua_setfield(L, -2, "culled");
+	lua_pushinteger(L, (lua_Integer)stats.zeroAttenuationPairs);
+	lua_setfield(L, -2, "zeroAttenuationPairs");
+	lua_pushnumber(L, stats.accumulateMicros);
+	lua_setfield(L, -2, "micros");
+	lua_pushinteger(L, stats.tableRowCount);
+	lua_setfield(L, -2, "rowCount");
+	lua_setfield(L, -2, "stats");
+}
+
+static void pl_push_error_report(lua_State *L, const ParticleLightingErrorReport &report)
+{
+	lua_createtable(L, 0, 10);
+	lua_pushinteger(L, (lua_Integer)report.comparedRows);
+	lua_setfield(L, -2, "comparedRows");
+	lua_pushinteger(L, (lua_Integer)report.countMismatches);
+	lua_setfield(L, -2, "countMismatches");
+	lua_pushinteger(L, (lua_Integer)report.missingRows);
+	lua_setfield(L, -2, "missingRows");
+	lua_pushnumber(L, report.maxAbsError);
+	lua_setfield(L, -2, "maxAbsError");
+	lua_pushnumber(L, report.maxChannelAbsError);
+	lua_setfield(L, -2, "maxChannelError");
+	lua_pushnumber(L, report.rmse);
+	lua_setfield(L, -2, "rmse");
+	lua_pushnumber(L, report.meanAbsError);
+	lua_setfield(L, -2, "meanAbsError");
+	lua_pushnumber(L, report.maxRelativeError);
+	lua_setfield(L, -2, "maxRelativeError");
+	lua_pushnumber(L, report.tolerance);
+	lua_setfield(L, -2, "tolerance");
+	lua_pushboolean(L, report.passed);
+	lua_setfield(L, -2, "passed");
+}
+
+int w_ParticleSystem_setParticleLightingEnabled(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	luaL_checktype(L, 2, LUA_TBOOLEAN);
+	t->setParticleLightingEnabled(lua_toboolean(L, 2) != 0);
+	return 0;
+}
+
+int w_ParticleSystem_isParticleLightingEnabled(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	luax_pushboolean(L, t->isParticleLightingEnabled());
+	return 1;
+}
+
+int w_ParticleSystem_setParticleLights(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+
+	std::vector<ParticleLightSource> lights;
+
+	if (lua_istable(L, 2))
+	{
+		int count = (int)luax_objlen(L, 2);
+		lights.reserve(count);
+
+		for (int i = 1; i <= count; ++i)
+		{
+			lua_rawgeti(L, 2, i);
+			if (!lua_istable(L, -1))
+				return luaL_argerror(L, 2, "each light source must be a table");
+
+			ParticleLightSource light;
+			light.x = pl_opt_number(L, -1, "x", 0.0f);
+			light.y = pl_opt_number(L, -1, "y", 0.0f);
+			light.z = pl_opt_number(L, -1, "z", 0.0f);
+			light.r = pl_opt_number(L, -1, "r", 1.0f);
+			light.g = pl_opt_number(L, -1, "g", 1.0f);
+			light.b = pl_opt_number(L, -1, "b", 1.0f);
+			light.intensity = pl_opt_number(L, -1, "intensity", 1.0f);
+			light.range = pl_opt_number(L, -1, "range", 0.0f);
+			light.attenuation = pl_opt_number(L, -1, "attenuation", 1.0f);
+			light.attenuationPower = pl_opt_number(L, -1, "attenuationPower", 2.0f);
+			light.enabled = pl_opt_boolean(L, -1, "enabled", true);
+
+			lights.push_back(light);
+			lua_pop(L, 1);
+		}
+	}
+	else if (!lua_isnoneornil(L, 2))
+	{
+		return luaL_argerror(L, 2, "expected an array of light tables or nil");
+	}
+
+	t->setParticleLights(lights);
+	return 0;
+}
+
+int w_ParticleSystem_getParticleLights(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const std::vector<ParticleLightSource> &lights = t->getParticleLights();
+
+	lua_createtable(L, (int)lights.size(), 0);
+	for (size_t i = 0; i < lights.size(); ++i)
+	{
+		const ParticleLightSource &light = lights[i];
+		lua_createtable(L, 0, 11);
+		lua_pushnumber(L, light.x);
+		lua_setfield(L, -2, "x");
+		lua_pushnumber(L, light.y);
+		lua_setfield(L, -2, "y");
+		lua_pushnumber(L, light.z);
+		lua_setfield(L, -2, "z");
+		lua_pushnumber(L, light.r);
+		lua_setfield(L, -2, "r");
+		lua_pushnumber(L, light.g);
+		lua_setfield(L, -2, "g");
+		lua_pushnumber(L, light.b);
+		lua_setfield(L, -2, "b");
+		lua_pushnumber(L, light.intensity);
+		lua_setfield(L, -2, "intensity");
+		lua_pushnumber(L, light.range);
+		lua_setfield(L, -2, "range");
+		lua_pushnumber(L, light.attenuation);
+		lua_setfield(L, -2, "attenuation");
+		lua_pushnumber(L, light.attenuationPower);
+		lua_setfield(L, -2, "attenuationPower");
+		lua_pushboolean(L, light.enabled);
+		lua_setfield(L, -2, "enabled");
+		lua_rawseti(L, -2, (lua_Integer)i + 1);
+	}
+	return 1;
+}
+
+int w_ParticleSystem_setParticleLightingCullRect(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	float x = (float)luaL_checknumber(L, 2);
+	float y = (float)luaL_checknumber(L, 3);
+	float width = (float)luaL_checknumber(L, 4);
+	float height = (float)luaL_checknumber(L, 5);
+	t->setParticleLightingCullRect(x, y, width, height);
+	return 0;
+}
+
+int w_ParticleSystem_clearParticleLightingCullRect(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	t->clearParticleLightingCullRect();
+	return 0;
+}
+
+int w_ParticleSystem_hasParticleLightingCullRect(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	luax_pushboolean(L, t->hasParticleLightingCullRect());
+	return 1;
+}
+
+int w_ParticleSystem_updateParticleLighting(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const ParticleLightingTable &table = t->updateParticleLighting();
+	pl_push_lighting_table(L, table, t->getParticleLightingFrameStats());
+	return 1;
+}
+
+int w_ParticleSystem_getParticleLightingTable(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	pl_push_lighting_table(L, t->getParticleLightingTable(),
+		t->getParticleLightingFrameStats());
+	return 1;
+}
+
+int w_ParticleSystem_evaluateParticleLightingError(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	double tolerance = luaL_optnumber(L, 2, 1.0e-2);
+	ParticleLightingErrorReport report = t->evaluateParticleLightingError(tolerance);
+	pl_push_error_report(L, report);
+	return 1;
+}
+
 static const luaL_Reg w_ParticleSystem_functions[] =
 {
 	{ "clone", w_ParticleSystem_clone },
@@ -765,6 +1021,16 @@ static const luaL_Reg w_ParticleSystem_functions[] =
 	{ "isPaused", w_ParticleSystem_isPaused },
 	{ "isStopped", w_ParticleSystem_isStopped },
 	{ "update", w_ParticleSystem_update },
+	{ "setParticleLightingEnabled", w_ParticleSystem_setParticleLightingEnabled },
+	{ "isParticleLightingEnabled", w_ParticleSystem_isParticleLightingEnabled },
+	{ "setParticleLights", w_ParticleSystem_setParticleLights },
+	{ "getParticleLights", w_ParticleSystem_getParticleLights },
+	{ "setParticleLightingCullRect", w_ParticleSystem_setParticleLightingCullRect },
+	{ "clearParticleLightingCullRect", w_ParticleSystem_clearParticleLightingCullRect },
+	{ "hasParticleLightingCullRect", w_ParticleSystem_hasParticleLightingCullRect },
+	{ "updateParticleLighting", w_ParticleSystem_updateParticleLighting },
+	{ "getParticleLightingTable", w_ParticleSystem_getParticleLightingTable },
+	{ "evaluateParticleLightingError", w_ParticleSystem_evaluateParticleLightingError },
 
 	{ 0, 0 }
 };

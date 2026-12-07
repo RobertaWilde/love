@@ -1,0 +1,76 @@
+ParticleLighting verification report
+date: 2026-12-07T22:14:28Z
+host: Linux zqzl1020 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+cpu cores: 16
+compiler: g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+root: /home/dev/feedback/uid72996
+
+ParticleLighting standalone verification (C++17)
+MAX_PARTICLE_LIGHTS=16
+
+[case] no lights on particles
+
+[case] light source count over cap
+
+[case] culled particles
+
+[case] zero attenuation
+
+[case] lambert normal math and batch merge
+
+[particle lighting table] frame=1 rows=2
+  batch    light  count     culled    contribR     contribG     contribB     luminance    maxParticle 
+  1        0      3         0         0.750000     0.690000     0.615000     0.697341     0.232447    
+  2        0      1         0         0.250000     0.230000     0.205000     0.232447     0.232447    
+
+[case] lighting error evaluation
+  reference rows=12 compared=12 maxAbs=3.8135516e-05 maxChannel=4.08470117e-05 rmse=1.95803399e-05 meanAbs=1.61432645e-05 maxRel=3.34546243e-07 passed=1
+
+[benchmark] 10000 particles lighting budget (2 ms)
+  4 lights  x 10000 particles: min=387.7 us median=396.9 us p95=429.0 us max=434.8 us (internal loop median=396.7 us, rows=4)
+  16 lights x 10000 particles: min=1449.8 us median=1492.7 us p95=1527.3 us max=1534.2 us (internal loop median=1492.4 us, rows=16)
+  PERF PASS: median 396.9 us <= 2000 us (5.04x headroom)
+
+==================================================
+checks=101 failures=0 -> ALL PASSED
+ParticleLighting standalone verification (C++17)
+MAX_PARTICLE_LIGHTS=16
+
+[case] no lights on particles
+
+[case] light source count over cap
+
+[case] culled particles
+
+[case] zero attenuation
+
+[case] lambert normal math and batch merge
+
+[particle lighting table] frame=1 rows=2
+  batch    light  count     culled    contribR     contribG     contribB     luminance    maxParticle 
+  1        0      3         0         0.750000     0.690000     0.615000     0.697341     0.232447    
+  2        0      1         0         0.250000     0.230000     0.205000     0.232447     0.232447    
+
+[case] lighting error evaluation
+  reference rows=12 compared=12 maxAbs=3.8135516e-05 maxChannel=4.08470117e-05 rmse=1.95803399e-05 meanAbs=1.61432645e-05 maxRel=3.34546243e-07 passed=1
+
+[benchmark] 10000 particles lighting budget (2 ms)
+  4 lights  x 10000 particles: min=1838.5 us median=1952.2 us p95=2347.4 us max=2461.7 us (internal loop median=1950.9 us, rows=4)
+  16 lights x 10000 particles: min=7147.9 us median=7761.8 us p95=9387.8 us max=12202.5 us (internal loop median=7737.5 us, rows=16)
+  PERF GATE SKIPPED (sanitizer build)
+
+==================================================
+checks=100 failures=0 -> ALL PASSED
+
+## CMake/CTest (standalone registered target)
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/dev/feedback/uid72996/testing/particle_lighting/build-cmake
+ninja: no work to do.
+Test project /home/dev/feedback/uid72996/testing/particle_lighting/build-cmake
+    Start 1: particle_lighting_check
+1/1 Test #1: particle_lighting_check ..........   Passed    0.07 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   0.08 sec

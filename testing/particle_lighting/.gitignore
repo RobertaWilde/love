@@ -1,0 +1,12 @@
+# Local build outputs for the standalone ParticleLighting check.
+/build/
+/build-cmake/
+*.o
+*.obj
+particle_lighting_check
+particle_lighting_check_asan
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/

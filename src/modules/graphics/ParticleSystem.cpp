@@ -28,6 +28,7 @@
 
 // STD
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 
@@ -40,6 +41,9 @@ namespace
 {
 
 love::math::RandomGenerator rng;
+
+// Stable unique batch id for each ParticleSystem's lighting table rows.
+std::atomic<uint32> particleLightingBatchIdCounter{1};
 
 float calculate_variation(float inner, float outer, float var)
 {
@@ -158,6 +162,14 @@ ParticleSystem::ParticleSystem(const ParticleSystem &p)
 	, buffer(nullptr)
 {
 	setBufferSize(maxParticles);
+
+	// Lighting configuration is a settable parameter like the rest; the
+	// per-frame table itself is transient and starts empty.
+	particleLightingEnabled = p.particleLightingEnabled;
+	lightingLights = p.lightingLights;
+	particleLightingCullRectEnabled = p.particleLightingCullRectEnabled;
+	for (int i = 0; i < 4; ++i)
+		particleLightingCullRect[i] = p.particleLightingCullRect[i];
 }
 
 ParticleSystem::~ParticleSystem()
@@ -843,6 +855,105 @@ uint32 ParticleSystem::getCount() const
 	return activeParticles;
 }
 
+void ParticleSystem::setParticleLightingEnabled(bool enable)
+{
+	particleLightingEnabled = enable;
+}
+
+bool ParticleSystem::isParticleLightingEnabled() const
+{
+	return particleLightingEnabled;
+}
+
+void ParticleSystem::setParticleLights(const std::vector<ParticleLightSource> &lights)
+{
+	lightingLights = lights;
+}
+
+const std::vector<ParticleLightSource> &ParticleSystem::getParticleLights() const
+{
+	return lightingLights;
+}
+
+void ParticleSystem::setParticleLightingCullRect(float x, float y, float width, float height)
+{
+	particleLightingCullRect[0] = x;
+	particleLightingCullRect[1] = y;
+	particleLightingCullRect[2] = width;
+	particleLightingCullRect[3] = height;
+	particleLightingCullRectEnabled = true;
+}
+
+void ParticleSystem::clearParticleLightingCullRect()
+{
+	particleLightingCullRectEnabled = false;
+}
+
+bool ParticleSystem::hasParticleLightingCullRect() const
+{
+	return particleLightingCullRectEnabled;
+}
+
+const ParticleLightingTable &ParticleSystem::updateParticleLighting()
+{
+	if (particleLightingBatchId == 0)
+		particleLightingBatchId = particleLightingBatchIdCounter.fetch_add(1);
+
+	ParticleLightBatch &batch = lightingBatch;
+	batch.batchId = particleLightingBatchId;
+	batch.particles.clear();
+	batch.particles.reserve(activeParticles);
+
+	const float rectX = particleLightingCullRect[0];
+	const float rectY = particleLightingCullRect[1];
+	const float rectW = particleLightingCullRect[2];
+	const float rectH = particleLightingCullRect[3];
+
+	// Walk the same linked list the renderer uses. The particle normal is the
+	// rotated local +X axis (cos(angle), sin(angle)) in the 2D world plane.
+	for (Particle *p = pHead; p != nullptr; p = p->next)
+	{
+		ParticleLightSample sample;
+		sample.x = p->position.x;
+		sample.y = p->position.y;
+		sample.z = 0.0f;
+		sample.nx = std::cos(p->angle);
+		sample.ny = std::sin(p->angle);
+		sample.nz = 0.0f;
+
+		if (particleLightingCullRectEnabled)
+		{
+			sample.culled = p->position.x < rectX
+				|| p->position.x > rectX + rectW
+				|| p->position.y < rectY
+				|| p->position.y > rectY + rectH;
+		}
+
+		batch.particles.push_back(sample);
+	}
+
+	lightingAccumulator.beginFrame(lightingLights.empty() ? nullptr : lightingLights.data(),
+		static_cast<uint32>(lightingLights.size()));
+	lightingAccumulator.accumulateBatch(particleLightingBatchId,
+		batch.particles.data(), static_cast<uint32>(batch.particles.size()));
+	return lightingAccumulator.finishFrame();
+}
+
+const ParticleLightingTable &ParticleSystem::getParticleLightingTable() const
+{
+	return lightingAccumulator.table();
+}
+
+const ParticleLightingFrameStats &ParticleSystem::getParticleLightingFrameStats() const
+{
+	return lightingAccumulator.stats();
+}
+
+ParticleLightingErrorReport ParticleSystem::evaluateParticleLightingError(double tolerance) const
+{
+	return lightingAccumulator.evaluateError(std::vector<ParticleLightBatch>{lightingBatch}, tolerance);
+}
+
 void ParticleSystem::start()
 {
 	active = true;
@@ -1021,6 +1132,10 @@ void ParticleSystem::update(float dt)
 		if (lifetime != -1 && life < 0)
 			stop();
 	}
+
+	// Rebuild the batch-light contribution table once per frame.
+	if (particleLightingEnabled)
+		updateParticleLighting();
 
 	prevPosition = position;
 }

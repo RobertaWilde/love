@@ -565,6 +565,8 @@ add_library(love_graphics_root STATIC
 	src/modules/graphics/GraphicsReadback.h
 	src/modules/graphics/Mesh.cpp
 	src/modules/graphics/Mesh.h
+	src/modules/graphics/ParticleLighting.cpp
+	src/modules/graphics/ParticleLighting.h
 	src/modules/graphics/ParticleSystem.cpp
 	src/modules/graphics/ParticleSystem.h
 	src/modules/graphics/Polyline.cpp
