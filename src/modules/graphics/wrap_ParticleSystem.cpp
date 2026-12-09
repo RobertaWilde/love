@@ -27,6 +27,7 @@
 
 // C
 #include <cstring>
+#include <cmath>
 
 namespace love
 {
@@ -36,6 +37,18 @@ namespace graphics
 ParticleSystem *luax_checkparticlesystem(lua_State *L, int idx)
 {
 	return luax_checktype<ParticleSystem>(L, idx);
+}
+
+static const char *capacityProfileName(ParticleCapacityGovernor::Profile profile)
+{
+	switch (profile)
+	{
+	case ParticleCapacityGovernor::Profile::High: return "high";
+	case ParticleCapacityGovernor::Profile::Balanced: return "balanced";
+	case ParticleCapacityGovernor::Profile::Low: return "low";
+	case ParticleCapacityGovernor::Profile::Custom: return "custom";
+	}
+	return "high";
 }
 
 int w_ParticleSystem_clone(lua_State *L)
@@ -142,10 +155,10 @@ int w_ParticleSystem_setParticleLifetime(lua_State *L)
 	float arg1 = (float)luaL_checknumber(L, 2);
 	float arg2 = (float)luaL_optnumber(L, 3, arg1);
 
-	if (arg1 < 0.0f || arg2 < 0.0f)
+	if (!std::isfinite(arg1) || !std::isfinite(arg2) || arg1 < 0.0f || arg2 < 0.0f)
 		return luaL_error(L, "Invalid particle lifetime (must be >= 0)");
 
-	t->setParticleLifetime(arg1, arg2);
+	luax_catchexcept(L, [&](){ t->setParticleLifetime(arg1, arg2); });
 	return 0;
 }
 
@@ -669,8 +682,88 @@ int w_ParticleSystem_reset(lua_State *L)
 int w_ParticleSystem_emit(lua_State *L)
 {
 	ParticleSystem *t = luax_checkparticlesystem(L, 1);
-	int num = (int) luaL_checkinteger(L, 2);
-	t->emit(num);
+	lua_Integer num = luaL_checkinteger(L, 2);
+	t->emit(static_cast<int64_t>(num));
+	return 0;
+}
+
+int w_ParticleSystem_setCapacityProfile(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const char *name = luaL_checkstring(L, 2);
+	ParticleCapacityGovernor::Profile profile;
+
+	if (std::strcmp(name, "high") == 0)
+		profile = ParticleCapacityGovernor::Profile::High;
+	else if (std::strcmp(name, "balanced") == 0)
+		profile = ParticleCapacityGovernor::Profile::Balanced;
+	else if (std::strcmp(name, "low") == 0)
+		profile = ParticleCapacityGovernor::Profile::Low;
+	else if (std::strcmp(name, "custom") == 0)
+		profile = ParticleCapacityGovernor::Profile::Custom;
+	else
+		return luaL_error(L, "Invalid capacity profile (expected high, balanced, low, or custom)");
+
+	float scale = (float)luaL_optnumber(L, 3, 0.5);
+	luax_catchexcept(L, [&](){ t->setCapacityProfile(profile, scale); });
+	return 0;
+}
+
+int w_ParticleSystem_getCapacityProfile(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	lua_pushstring(L, capacityProfileName(t->getCapacityProfile()));
+	return 1;
+}
+
+int w_ParticleSystem_getCapacityStats(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const ParticleCapacityGovernor::Stats stats = t->getCapacityStats();
+
+	lua_createtable(L, 0, 20);
+	auto pushInteger = [&](const char *key, lua_Integer value)
+	{
+		lua_pushstring(L, key);
+		lua_pushinteger(L, value);
+		lua_settable(L, -3);
+	};
+
+	pushInteger("requests", static_cast<lua_Integer>(stats.requests));
+	pushInteger("requestedParticles", static_cast<lua_Integer>(stats.acceptedParticles + stats.rejectedParticles));
+	pushInteger("acceptedParticles", static_cast<lua_Integer>(stats.acceptedParticles));
+	pushInteger("rejectedParticles", static_cast<lua_Integer>(stats.rejectedParticles));
+	pushInteger("releasedParticles", static_cast<lua_Integer>(stats.releasedParticles));
+	pushInteger("invalidRequests", static_cast<lua_Integer>(stats.invalidRequests));
+	pushInteger("invalidLifetimeRequests", static_cast<lua_Integer>(stats.invalidLifetimeRequests));
+	pushInteger("capacityRejectedParticles", static_cast<lua_Integer>(stats.capacityRejectedParticles));
+	pushInteger("profileRejectedParticles", static_cast<lua_Integer>(stats.profileRejectedParticles));
+	pushInteger("invalidTimeSteps", static_cast<lua_Integer>(stats.invalidTimeSteps));
+	pushInteger("invalidRates", static_cast<lua_Integer>(stats.invalidRates));
+	pushInteger("rateClampedRequests", static_cast<lua_Integer>(stats.rateClampedRequests));
+	pushInteger("deltaTimeClampedRequests", static_cast<lua_Integer>(stats.deltaTimeClampedRequests));
+	pushInteger("configClampedRequests", static_cast<lua_Integer>(stats.configClampedRequests));
+	pushInteger("used", static_cast<lua_Integer>(stats.used));
+	pushInteger("hardCapacity", static_cast<lua_Integer>(stats.hardCapacity));
+	pushInteger("targetCapacity", static_cast<lua_Integer>(stats.targetCapacity));
+	pushInteger("effectiveCapacity", static_cast<lua_Integer>(stats.effectiveCapacity));
+	pushInteger("lastRejectedCount", static_cast<lua_Integer>(stats.lastRejectedCount));
+
+	lua_pushstring(L, "profile");
+	lua_pushstring(L, capacityProfileName(t->getCapacityProfile()));
+	lua_settable(L, -3);
+
+	lua_pushstring(L, "lastReason");
+	lua_pushstring(L, ParticleCapacityGovernor::toString(stats.lastReason));
+	lua_settable(L, -3);
+
+	return 1;
+}
+
+int w_ParticleSystem_resetCapacityStats(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	t->resetCapacityStats();
 	return 0;
 }
 
@@ -761,6 +854,10 @@ static const luaL_Reg w_ParticleSystem_functions[] =
 	{ "pause", w_ParticleSystem_pause },
 	{ "reset", w_ParticleSystem_reset },
 	{ "emit", w_ParticleSystem_emit },
+	{ "setCapacityProfile", w_ParticleSystem_setCapacityProfile },
+	{ "getCapacityProfile", w_ParticleSystem_getCapacityProfile },
+	{ "getCapacityStats", w_ParticleSystem_getCapacityStats },
+	{ "resetCapacityStats", w_ParticleSystem_resetCapacityStats },
 	{ "isActive", w_ParticleSystem_isActive },
 	{ "isPaused", w_ParticleSystem_isPaused },
 	{ "isStopped", w_ParticleSystem_isStopped },

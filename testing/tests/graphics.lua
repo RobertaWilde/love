@@ -594,6 +594,48 @@ love.test.graphics.ParticleSystem = function(test)
   psystem:reset()
   test:assertEquals(0, psystem:getCount(), 'check reset')
 
+  local capacitySystem = love.graphics.newParticleSystem(image, 1000)
+  capacitySystem:setParticleLifetime(1, 2)
+  capacitySystem:resetCapacityStats()
+  capacitySystem:setCapacityProfile('low', 0.25)
+  test:assertEquals('low', capacitySystem:getCapacityProfile(), 'check low capacity profile')
+
+  local capacityStats = capacitySystem:getCapacityStats()
+  test:assertEquals(1000, capacityStats.hardCapacity, 'check governor hard capacity')
+  test:assertEquals(250, capacityStats.targetCapacity, 'check low profile target capacity')
+
+  capacitySystem:emit(1000)
+  test:assertEquals(250, capacitySystem:getCount(), 'check low profile admission')
+  capacityStats = capacitySystem:getCapacityStats()
+  test:assertEquals(250, capacityStats.acceptedParticles, 'check accepted governor particles')
+  test:assertTrue(capacityStats.rejectedParticles >= 750, 'check rejected governor particles')
+  test:assertEquals('quality_profile_limit', capacityStats.lastReason, 'check profile rejection reason')
+
+  capacitySystem:setCapacityProfile('high')
+  test:assertEquals(250, capacitySystem:getCount(), 'check profile increase does not evict particles')
+
+  capacitySystem:emit(-1)
+  capacityStats = capacitySystem:getCapacityStats()
+  test:assertEquals('invalid_count', capacityStats.lastReason, 'check negative count rejection')
+
+  local nanLifetimeRejected = pcall(function()
+    capacitySystem:setParticleLifetime(math.huge * 0, 1)
+  end)
+  test:assertFalse(nanLifetimeRejected, 'check NaN lifetime is rejected')
+
+  local invalidProfileRejected = pcall(function()
+    capacitySystem:setCapacityProfile('ultra')
+  end)
+  test:assertFalse(invalidProfileRejected, 'check unknown capacity profile is rejected')
+
+  capacitySystem:reset()
+  capacitySystem:setEmissionRate(1e30)
+  capacitySystem:update(1)
+  test:assertLessEqual(1000, capacitySystem:getCount(), 'check extreme emission rate stays within pool')
+  capacityStats = capacitySystem:getCapacityStats()
+  test:assertTrue(capacityStats.rateClampedRequests > 0, 'check extreme rate is observable')
+  capacitySystem:reset()
+
   -- check setting colors
   local colors1 = {psystem:getColors()}
   test:assertEquals(1, #colors1, 'check 1 color by def')

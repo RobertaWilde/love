@@ -30,6 +30,7 @@
 #include "Quad.h"
 #include "Texture.h"
 #include "Buffer.h"
+#include "ParticleCapacityGovernor.h"
 
 // STL
 #include <vector>
@@ -123,6 +124,18 @@ public:
 	 * at any given point in time.
 	 **/
 	uint32 getBufferSize() const;
+
+	/**
+	 * Selects the quality-tier capacity policy used by the scheduler.
+	 * Existing particles are never removed when the effective target decreases.
+	 **/
+	void setCapacityProfile(ParticleCapacityGovernor::Profile profile, float lowCapacityScale = 0.5f);
+
+	ParticleCapacityGovernor::Profile getCapacityProfile() const;
+
+	ParticleCapacityGovernor::Stats getCapacityStats() const;
+
+	void resetCapacityStats();
 
 	/**
 	 * Sets the insert mode for new particles.
@@ -480,7 +493,7 @@ public:
 	 * Instantly emits a number of particles.
 	 * @param num The number of particles to emit.
 	 **/
-	void emit(uint32 num);
+	void emit(int64 num);
 
 	/**
 	 * Returns whether the particle emitter is active.
@@ -562,6 +575,7 @@ private:
 
 	void createBuffers(size_t size);
 	void deleteBuffers();
+	ParticleCapacityGovernor::Config makeCapacityConfig() const;
 
 	void addParticle(float t);
 	Particle *removeParticle(Particle *p);
@@ -599,11 +613,13 @@ private:
 	// The number of active particles.
 	uint32 activeParticles;
 
+	ParticleCapacityGovernor capacityGovernor;
+	ParticleCapacityGovernor::Profile capacityProfile;
+	float capacityLowScale;
+	float capacitySmoothingRate;
+
 	// The emission rate (particles/sec).
 	float emissionRate;
-
-	// Used to determine when a particle should be emitted.
-	float emitCounter;
 
 	// The relative position of the particle emitter.
 	love::Vector2 position;

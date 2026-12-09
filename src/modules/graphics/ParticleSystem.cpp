@@ -63,8 +63,10 @@ ParticleSystem::ParticleSystem(Texture *texture, uint32 size)
 	, insertMode(INSERT_MODE_TOP)
 	, maxParticles(0)
 	, activeParticles(0)
+	, capacityProfile(ParticleCapacityGovernor::Profile::High)
+	, capacityLowScale(0.5f)
+	, capacitySmoothingRate(6.0f)
 	, emissionRate(0)
-	, emitCounter(0)
 	, emissionAreaDistribution(DISTRIBUTION_NONE)
 	, emissionAreaAngle(0)
 	, directionRelativeToEmissionCenter(false)
@@ -118,8 +120,10 @@ ParticleSystem::ParticleSystem(const ParticleSystem &p)
 	, insertMode(p.insertMode)
 	, maxParticles(p.maxParticles)
 	, activeParticles(0)
+	, capacityProfile(p.capacityProfile)
+	, capacityLowScale(p.capacityLowScale)
+	, capacitySmoothingRate(p.capacitySmoothingRate)
 	, emissionRate(p.emissionRate)
-	, emitCounter(0.0f)
 	, position(p.position)
 	, prevPosition(p.prevPosition)
 	, emissionAreaDistribution(p.emissionAreaDistribution)
@@ -221,11 +225,55 @@ void ParticleSystem::setBufferSize(uint32 size)
 	deleteBuffers();
 	createBuffers(size);
 	reset();
+	capacityGovernor.configure(makeCapacityConfig());
 }
 
 uint32 ParticleSystem::getBufferSize() const
 {
 	return maxParticles;
+}
+
+ParticleCapacityGovernor::Config ParticleSystem::makeCapacityConfig() const
+{
+	ParticleCapacityGovernor::Config config;
+	config.hardCapacity = maxParticles;
+	config.profile = capacityProfile;
+	config.lowCapacityScale = capacityLowScale;
+	config.smoothingRate = capacitySmoothingRate;
+
+	if (capacityProfile == ParticleCapacityGovernor::Profile::Low)
+		config.profileCapacity = ParticleCapacityGovernor::Config::scaledCapacity(maxParticles, capacityLowScale);
+	else if (capacityProfile == ParticleCapacityGovernor::Profile::Balanced)
+		config.profileCapacity = ParticleCapacityGovernor::Config::scaledCapacity(maxParticles, 0.75f);
+	else if (capacityProfile == ParticleCapacityGovernor::Profile::Custom)
+		config.profileCapacity = ParticleCapacityGovernor::Config::scaledCapacity(maxParticles, capacityLowScale);
+	else
+		config.profileCapacity = maxParticles;
+
+	return config;
+}
+
+void ParticleSystem::setCapacityProfile(ParticleCapacityGovernor::Profile profile, float lowCapacityScale)
+{
+	capacityProfile = profile;
+	if (std::isfinite(lowCapacityScale) && lowCapacityScale > 0.0f && lowCapacityScale <= 1.0f)
+		capacityLowScale = lowCapacityScale;
+	capacityGovernor.configure(makeCapacityConfig());
+}
+
+ParticleCapacityGovernor::Profile ParticleSystem::getCapacityProfile() const
+{
+	return capacityProfile;
+}
+
+ParticleCapacityGovernor::Stats ParticleSystem::getCapacityStats() const
+{
+	return capacityGovernor.snapshot();
+}
+
+void ParticleSystem::resetCapacityStats()
+{
+	capacityGovernor.resetStats();
 }
 
 void ParticleSystem::addParticle(float t)
@@ -526,12 +574,9 @@ ParticleSystem::InsertMode ParticleSystem::getInsertMode() const
 
 void ParticleSystem::setEmissionRate(float rate)
 {
-	if (rate < 0.0f)
+	if (!std::isfinite(rate) || rate < 0.0f)
 		throw love::Exception("Invalid emission rate");
 	emissionRate = rate;
-
-	// Prevent an explosion when dramatically increasing the rate
-	emitCounter = std::min(emitCounter, 1.0f/rate);
 }
 
 float ParticleSystem::getEmissionRate() const
@@ -551,6 +596,9 @@ float ParticleSystem::getEmitterLifetime() const
 
 void ParticleSystem::setParticleLifetime(float min, float max)
 {
+	if (!std::isfinite(min) || !std::isfinite(max) || min < 0.0f || max < 0.0f)
+		throw love::Exception("Invalid particle lifetime (must be finite and >= 0)");
+
 	particleLifeMin = min;
 	if (max == 0)
 		particleLifeMax = min;
@@ -852,7 +900,6 @@ void ParticleSystem::stop()
 {
 	active = false;
 	life = lifetime;
-	emitCounter = 0;
 }
 
 void ParticleSystem::pause()
@@ -870,17 +917,19 @@ void ParticleSystem::reset()
 	pTail = nullptr;
 	activeParticles = 0;
 	life = lifetime;
-	emitCounter = 0;
+	capacityGovernor.resetOccupancy();
 }
 
-void ParticleSystem::emit(uint32 num)
+void ParticleSystem::emit(int64 num)
 {
 	if (!active)
 		return;
 
-	num = std::min(num, maxParticles - activeParticles);
+	capacityGovernor.setOccupancy(activeParticles);
+	const ParticleCapacityGovernor::Decision decision =
+		capacityGovernor.admit(num, particleLifeMin, particleLifeMax);
 
-	while (num--)
+	for (uint32_t i = 0; i < decision.accepted; ++i)
 		addParticle(1.0f);
 }
 
@@ -913,6 +962,12 @@ void ParticleSystem::update(float dt)
 {
 	if (pMem == nullptr || dt == 0.0f)
 		return;
+
+	if (!std::isfinite(dt) || dt < 0.0f)
+	{
+		capacityGovernor.tick(static_cast<double>(dt));
+		return;
+	}
 
 	// Traverse all particles and update.
 	Particle *p = pHead;
@@ -1008,13 +1063,21 @@ void ParticleSystem::update(float dt)
 	// Make some more particles.
 	if (active)
 	{
-		float rate = 1.0f / emissionRate; // the amount of time between each particle emit
-		emitCounter += dt;
-		float total = emitCounter - rate;
-		while (emitCounter > rate)
+		capacityGovernor.setOccupancy(activeParticles);
+
+		ParticleCapacityGovernor::FrameRequest request;
+		request.deltaTime = static_cast<double>(dt);
+		request.emissionRate = static_cast<double>(emissionRate);
+		request.lifetime.min = particleLifeMin;
+		request.lifetime.max = particleLifeMax;
+
+		const ParticleCapacityGovernor::FramePlan plan = capacityGovernor.planFrame(request);
+		for (uint32_t i = 0; i < plan.accepted; ++i)
 		{
-			addParticle(1.0f - (emitCounter - rate) / total);
-			emitCounter -= rate;
+			const float interpolation = plan.accepted == 1
+				? 1.0f
+				: static_cast<float>(i) / static_cast<float>(plan.accepted - 1);
+			addParticle(interpolation);
 		}
 
 		life -= dt;
