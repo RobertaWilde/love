@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid82162",
+  "B": "/home/dev/feedback/uid82162",
+  "sha": "d05558dc8a6a2010fb3fb438b026226a3875530f",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "love2d",
+    "repo": "love",
+    "sha": "d05558dc8a6a2010fb3fb438b026226a3875530f"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "love",
+    "cloneUrl": "https://github.com/RobertaWilde/love.git"
+  },
+  "at": "2026-12-11T19:02:32.371Z"
+}

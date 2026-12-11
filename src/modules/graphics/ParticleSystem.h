@@ -30,6 +30,7 @@
 #include "Quad.h"
 #include "Texture.h"
 #include "Buffer.h"
+#include "AdaptiveEffectQualityGovernor.h"
 
 // STL
 #include <vector>
@@ -123,6 +124,27 @@ public:
 	 * at any given point in time.
 	 **/
 	uint32 getBufferSize() const;
+
+	void setAdaptiveQualityEnabled(bool enabled,
+		AdaptiveEffectQualityGovernor::Role role = AdaptiveEffectQualityGovernor::Role::KeySkill);
+
+	bool isAdaptiveQualityEnabled() const;
+
+	void setAdaptiveEffectRole(AdaptiveEffectQualityGovernor::Role role);
+
+	AdaptiveEffectQualityGovernor::Role getAdaptiveEffectRole() const;
+
+	void setAdaptiveQualityTier(AdaptiveEffectQualityGovernor::Tier tier);
+
+	void setAutomaticAdaptiveQuality();
+
+	void recordAdaptiveFrameTime(float frameTimeMs, float deltaSeconds);
+
+	AdaptiveEffectQualityGovernor::Policy getAdaptiveQualityPolicy() const;
+
+	AdaptiveEffectQualityGovernor::Stats getAdaptiveQualityStats() const;
+
+	void resetAdaptiveQualityStats();
 
 	/**
 	 * Sets the insert mode for new particles.
@@ -480,7 +502,7 @@ public:
 	 * Instantly emits a number of particles.
 	 * @param num The number of particles to emit.
 	 **/
-	void emit(uint32 num);
+	void emit(int64 num);
 
 	/**
 	 * Returns whether the particle emitter is active.
@@ -562,6 +584,7 @@ private:
 
 	void createBuffers(size_t size);
 	void deleteBuffers();
+	void configureAdaptiveQuality();
 
 	void addParticle(float t);
 	Particle *removeParticle(Particle *p);
@@ -598,6 +621,13 @@ private:
 
 	// The number of active particles.
 	uint32 activeParticles;
+
+	AdaptiveEffectQualityGovernor adaptiveQuality;
+	uint32 adaptiveProfileId = 0;
+	bool adaptiveQualityEnabled = false;
+	bool adaptiveAutomatic = true;
+	AdaptiveEffectQualityGovernor::Role adaptiveRole = AdaptiveEffectQualityGovernor::Role::KeySkill;
+	AdaptiveEffectQualityGovernor::Tier adaptiveManualTier = AdaptiveEffectQualityGovernor::Tier::High;
 
 	// The emission rate (particles/sec).
 	float emissionRate;

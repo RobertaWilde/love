@@ -669,8 +669,179 @@ int w_ParticleSystem_reset(lua_State *L)
 int w_ParticleSystem_emit(lua_State *L)
 {
 	ParticleSystem *t = luax_checkparticlesystem(L, 1);
-	int num = (int) luaL_checkinteger(L, 2);
-	t->emit(num);
+	lua_Integer num = luaL_checkinteger(L, 2);
+	t->emit(static_cast<int64_t>(num));
+	return 0;
+}
+
+static AdaptiveEffectQualityGovernor::Role adaptiveRoleFromName(const char *name)
+{
+	if (std::strcmp(name, "key_skill") == 0)
+		return AdaptiveEffectQualityGovernor::Role::KeySkill;
+	if (std::strcmp(name, "combat") == 0)
+		return AdaptiveEffectQualityGovernor::Role::Combat;
+	if (std::strcmp(name, "ambient") == 0)
+		return AdaptiveEffectQualityGovernor::Role::Ambient;
+	if (std::strcmp(name, "cosmetic") == 0)
+		return AdaptiveEffectQualityGovernor::Role::Cosmetic;
+	throw love::Exception("Invalid effect role (expected key_skill, combat, ambient, or cosmetic)");
+}
+
+static AdaptiveEffectQualityGovernor::Tier adaptiveTierFromName(const char *name)
+{
+	if (std::strcmp(name, "high") == 0)
+		return AdaptiveEffectQualityGovernor::Tier::High;
+	if (std::strcmp(name, "balanced") == 0)
+		return AdaptiveEffectQualityGovernor::Tier::Balanced;
+	if (std::strcmp(name, "low") == 0)
+		return AdaptiveEffectQualityGovernor::Tier::Low;
+	if (std::strcmp(name, "minimal") == 0)
+		return AdaptiveEffectQualityGovernor::Tier::Minimal;
+	throw love::Exception("Invalid adaptive quality tier (expected high, balanced, low, or minimal)");
+}
+
+static void pushAdaptivePolicyTable(lua_State *L,
+	const AdaptiveEffectQualityGovernor::Policy &policy)
+{
+	lua_createtable(L, 0, 11);
+	lua_pushstring(L, AdaptiveEffectQualityGovernor::tierName(policy.tier));
+	lua_setfield(L, -2, "tier");
+	lua_pushstring(L, policy.mode == AdaptiveEffectQualityGovernor::Mode::Automatic
+		? "automatic" : "manual");
+	lua_setfield(L, -2, "mode");
+	lua_pushnumber(L, policy.countScale);
+	lua_setfield(L, -2, "countScale");
+	lua_pushnumber(L, policy.rateScale);
+	lua_setfield(L, -2, "rateScale");
+	lua_pushnumber(L, policy.keyRetention);
+	lua_setfield(L, -2, "keyRetention");
+	lua_pushnumber(L, policy.visualScale);
+	lua_setfield(L, -2, "visualScale");
+	lua_pushnumber(L, policy.alphaFloor);
+	lua_setfield(L, -2, "alphaFloor");
+	lua_pushnumber(L, policy.contrastGain);
+	lua_setfield(L, -2, "contrastGain");
+	luax_pushboolean(L, policy.settled);
+	lua_setfield(L, -2, "settled");
+}
+
+int w_ParticleSystem_setAdaptiveQualityEnabled(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const bool enabled = luax_toboolean(L, 2);
+	const char *roleName = luaL_optstring(L, 3, "key_skill");
+	AdaptiveEffectQualityGovernor::Role role;
+	luax_catchexcept(L, [&](){ role = adaptiveRoleFromName(roleName); });
+	luax_catchexcept(L, [&](){ t->setAdaptiveQualityEnabled(enabled, role); });
+	return 0;
+}
+
+int w_ParticleSystem_isAdaptiveQualityEnabled(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	luax_pushboolean(L, t->isAdaptiveQualityEnabled());
+	return 1;
+}
+
+int w_ParticleSystem_setAdaptiveEffectRole(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const char *roleName = luaL_checkstring(L, 2);
+	AdaptiveEffectQualityGovernor::Role role;
+	luax_catchexcept(L, [&](){ role = adaptiveRoleFromName(roleName); });
+	luax_catchexcept(L, [&](){ t->setAdaptiveEffectRole(role); });
+	return 0;
+}
+
+int w_ParticleSystem_getAdaptiveEffectRole(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	lua_pushstring(L, AdaptiveEffectQualityGovernor::roleName(t->getAdaptiveEffectRole()));
+	return 1;
+}
+
+int w_ParticleSystem_setAdaptiveQualityTier(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const char *tierName = luaL_checkstring(L, 2);
+	AdaptiveEffectQualityGovernor::Tier tier;
+	luax_catchexcept(L, [&](){ tier = adaptiveTierFromName(tierName); });
+	luax_catchexcept(L, [&](){ t->setAdaptiveQualityTier(tier); });
+	return 0;
+}
+
+int w_ParticleSystem_setAutomaticAdaptiveQuality(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	t->setAutomaticAdaptiveQuality();
+	return 0;
+}
+
+int w_ParticleSystem_recordAdaptiveFrameTime(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const float frameTimeMs = static_cast<float>(luaL_checknumber(L, 2));
+	const float deltaSeconds = static_cast<float>(luaL_checknumber(L, 3));
+	t->recordAdaptiveFrameTime(frameTimeMs, deltaSeconds);
+	return 0;
+}
+
+int w_ParticleSystem_getAdaptiveQualityPolicy(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	pushAdaptivePolicyTable(L, t->getAdaptiveQualityPolicy());
+	return 1;
+}
+
+int w_ParticleSystem_getAdaptiveQualityStats(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	const AdaptiveEffectQualityGovernor::Stats stats = t->getAdaptiveQualityStats();
+
+	lua_createtable(L, 0, 30);
+	auto pushInteger = [&](const char *key, lua_Integer value)
+	{
+		lua_pushstring(L, key);
+		lua_pushinteger(L, value);
+		lua_settable(L, -3);
+	};
+	auto pushNumber = [&](const char *key, double value)
+	{
+		lua_pushstring(L, key);
+		lua_pushnumber(L, value);
+		lua_settable(L, -3);
+	};
+
+	pushInteger("framesObserved", static_cast<lua_Integer>(stats.framesObserved));
+	pushInteger("invalidFrameTimes", static_cast<lua_Integer>(stats.invalidFrameTimes));
+	pushInteger("hardFrameViolations", static_cast<lua_Integer>(stats.hardFrameViolations));
+	pushInteger("spawnRequests", static_cast<lua_Integer>(stats.spawnRequests));
+	pushInteger("acceptedInstances", static_cast<lua_Integer>(stats.acceptedInstances));
+	pushInteger("rejectedInstances", static_cast<lua_Integer>(stats.rejectedInstances));
+	pushInteger("releasedInstances", static_cast<lua_Integer>(stats.releasedInstances));
+	pushInteger("keyAcceptedInstances", static_cast<lua_Integer>(stats.keyAcceptedInstances));
+	pushInteger("keyRejectedInstances", static_cast<lua_Integer>(stats.keyRejectedInstances));
+	pushInteger("downshifts", static_cast<lua_Integer>(stats.downshifts));
+	pushInteger("upshifts", static_cast<lua_Integer>(stats.upshifts));
+	pushInteger("activeInstances", static_cast<lua_Integer>(stats.activeInstances));
+	pushInteger("instancePeak", static_cast<lua_Integer>(stats.instancePeak));
+	pushInteger("memoryUsedBytes", static_cast<lua_Integer>(stats.memoryUsedBytes));
+	pushInteger("memoryPeakBytes", static_cast<lua_Integer>(stats.memoryPeakBytes));
+	pushNumber("lastP95FrameMs", stats.lastP95FrameMs);
+	pushNumber("lastMaxFrameMs", stats.lastMaxFrameMs);
+	pushNumber("lastAverageFrameMs", stats.lastAverageFrameMs);
+
+	lua_pushstring(L, AdaptiveEffectQualityGovernor::tierName(stats.tier));
+	lua_setfield(L, -2, "tier");
+	lua_pushstring(L, AdaptiveEffectQualityGovernor::reasonName(stats.lastReason));
+	lua_setfield(L, -2, "lastReason");
+	return 1;
+}
+
+int w_ParticleSystem_resetAdaptiveQualityStats(lua_State *L)
+{
+	ParticleSystem *t = luax_checkparticlesystem(L, 1);
+	t->resetAdaptiveQualityStats();
 	return 0;
 }
 
@@ -761,6 +932,16 @@ static const luaL_Reg w_ParticleSystem_functions[] =
 	{ "pause", w_ParticleSystem_pause },
 	{ "reset", w_ParticleSystem_reset },
 	{ "emit", w_ParticleSystem_emit },
+	{ "setAdaptiveQualityEnabled", w_ParticleSystem_setAdaptiveQualityEnabled },
+	{ "isAdaptiveQualityEnabled", w_ParticleSystem_isAdaptiveQualityEnabled },
+	{ "setAdaptiveEffectRole", w_ParticleSystem_setAdaptiveEffectRole },
+	{ "getAdaptiveEffectRole", w_ParticleSystem_getAdaptiveEffectRole },
+	{ "setAdaptiveQualityTier", w_ParticleSystem_setAdaptiveQualityTier },
+	{ "setAutomaticAdaptiveQuality", w_ParticleSystem_setAutomaticAdaptiveQuality },
+	{ "recordAdaptiveFrameTime", w_ParticleSystem_recordAdaptiveFrameTime },
+	{ "getAdaptiveQualityPolicy", w_ParticleSystem_getAdaptiveQualityPolicy },
+	{ "getAdaptiveQualityStats", w_ParticleSystem_getAdaptiveQualityStats },
+	{ "resetAdaptiveQualityStats", w_ParticleSystem_resetAdaptiveQualityStats },
 	{ "isActive", w_ParticleSystem_isActive },
 	{ "isPaused", w_ParticleSystem_isPaused },
 	{ "isStopped", w_ParticleSystem_isStopped },

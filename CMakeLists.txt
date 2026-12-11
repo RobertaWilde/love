@@ -567,6 +567,7 @@ add_library(love_graphics_root STATIC
 	src/modules/graphics/Mesh.h
 	src/modules/graphics/ParticleSystem.cpp
 	src/modules/graphics/ParticleSystem.h
+	src/modules/graphics/AdaptiveEffectQualityGovernor.h
 	src/modules/graphics/Polyline.cpp
 	src/modules/graphics/Polyline.h
 	src/modules/graphics/Quad.cpp

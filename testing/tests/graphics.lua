@@ -594,6 +594,58 @@ love.test.graphics.ParticleSystem = function(test)
   psystem:reset()
   test:assertEquals(0, psystem:getCount(), 'check reset')
 
+	local adaptiveSystem = love.graphics.newParticleSystem(image, 256)
+	test:assertObject(adaptiveSystem)
+	adaptiveSystem:setParticleLifetime(1, 1)
+	adaptiveSystem:setAdaptiveQualityEnabled(true, 'key_skill')
+	test:assertTrue(adaptiveSystem:isAdaptiveQualityEnabled(), 'check adaptive quality enabled')
+	test:assertEquals('key_skill', adaptiveSystem:getAdaptiveEffectRole(), 'check adaptive role')
+
+	adaptiveSystem:setAdaptiveQualityTier('low')
+	for frame = 1, 20 do
+		adaptiveSystem:recordAdaptiveFrameTime(12.0, 0.1)
+	end
+	local adaptivePolicy = adaptiveSystem:getAdaptiveQualityPolicy()
+	test:assertEquals('low', adaptivePolicy.tier, 'check adaptive tier table')
+	test:assertRange(adaptivePolicy.keyRetention, 0.70, 0.82, 'check key effect retention')
+	test:assertGreaterEqual(1.0, adaptivePolicy.visualScale, 'check key effect visual compensation')
+	test:assertGreaterEqual(0.85, adaptivePolicy.alphaFloor, 'check key effect alpha floor')
+
+	adaptiveSystem:emit(256)
+	test:assertRange(adaptiveSystem:getCount(), 190, 200, 'check low tier key admission')
+	local adaptiveStats = adaptiveSystem:getAdaptiveQualityStats()
+	test:assertLessEqual(256, adaptiveStats.activeInstances, 'check adaptive active bound')
+	test:assertEquals('role_limit', adaptiveStats.lastReason, 'check adaptive rejection reason')
+	test:assertTrue(adaptiveStats.memoryPeakBytes > 0, 'check adaptive memory accounting')
+
+	adaptiveSystem:emit(-1)
+	adaptiveStats = adaptiveSystem:getAdaptiveQualityStats()
+	test:assertEquals('invalid_count', adaptiveStats.lastReason, 'check negative adaptive emit')
+	test:assertEquals(199, adaptiveSystem:getCount(), 'check rejected emit does not create particles')
+
+	adaptiveSystem:recordAdaptiveFrameTime(0 / 0, 1 / 60)
+	adaptiveStats = adaptiveSystem:getAdaptiveQualityStats()
+	test:assertTrue(adaptiveStats.invalidFrameTimes > 0, 'check invalid frame telemetry observed')
+
+	local invalidRoleOk = pcall(function()
+		adaptiveSystem:setAdaptiveEffectRole('ultra')
+	end)
+	test:assertFalse(invalidRoleOk, 'check invalid adaptive role rejected')
+	local invalidTierOk = pcall(function()
+		adaptiveSystem:setAdaptiveQualityTier('ultra')
+	end)
+	test:assertFalse(invalidTierOk, 'check invalid adaptive tier rejected')
+
+	adaptiveSystem:setAutomaticAdaptiveQuality()
+	test:assertEquals('automatic', adaptiveSystem:getAdaptiveQualityPolicy().mode, 'check automatic mode')
+	adaptiveSystem:reset()
+	test:assertEquals(0, adaptiveSystem:getCount(), 'check adaptive reset clears particles')
+
+	adaptiveSystem:setAdaptiveQualityEnabled(false)
+	adaptiveSystem:emit(10)
+	test:assertEquals(10, adaptiveSystem:getCount(), 'check legacy emission remains available')
+	adaptiveSystem:reset()
+
   -- check setting colors
   local colors1 = {psystem:getColors()}
   test:assertEquals(1, #colors1, 'check 1 color by def')

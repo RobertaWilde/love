@@ -118,6 +118,11 @@ ParticleSystem::ParticleSystem(const ParticleSystem &p)
 	, insertMode(p.insertMode)
 	, maxParticles(p.maxParticles)
 	, activeParticles(0)
+	, adaptiveProfileId(0)
+	, adaptiveQualityEnabled(p.adaptiveQualityEnabled)
+	, adaptiveAutomatic(p.adaptiveAutomatic)
+	, adaptiveRole(p.adaptiveRole)
+	, adaptiveManualTier(p.adaptiveManualTier)
 	, emissionRate(p.emissionRate)
 	, emitCounter(0.0f)
 	, position(p.position)
@@ -221,11 +226,104 @@ void ParticleSystem::setBufferSize(uint32 size)
 	deleteBuffers();
 	createBuffers(size);
 	reset();
+	if (adaptiveQualityEnabled)
+		configureAdaptiveQuality();
 }
 
 uint32 ParticleSystem::getBufferSize() const
 {
 	return maxParticles;
+}
+
+void ParticleSystem::configureAdaptiveQuality()
+{
+	AdaptiveEffectQualityGovernor::Config config = AdaptiveEffectQualityGovernor::Config::lowEnd();
+	config.maxTotalInstances = maxParticles;
+
+	const uint64 slotBytes = static_cast<uint64>(sizeof(Particle)) +
+		static_cast<uint64>(4) * static_cast<uint64>(sizeof(Vertex));
+	config.memoryBudgetBytes = static_cast<uint64>(maxParticles) * slotBytes;
+	config.mode = adaptiveAutomatic
+		? AdaptiveEffectQualityGovernor::Mode::Automatic
+		: AdaptiveEffectQualityGovernor::Mode::Manual;
+	config.initialTier = adaptiveManualTier;
+
+	adaptiveQuality.configure(config);
+
+	AdaptiveEffectQualityGovernor::Profile profile;
+	profile.role = adaptiveRole;
+	profile.name = AdaptiveEffectQualityGovernor::roleName(adaptiveRole);
+	profile.baseInstances = maxParticles;
+	profile.maxInstances = maxParticles;
+	profile.bytesPerInstance = slotBytes;
+	adaptiveProfileId = adaptiveQuality.registerProfile(profile);
+	adaptiveQuality.syncTrackUsage(adaptiveProfileId, activeParticles);
+}
+
+void ParticleSystem::setAdaptiveQualityEnabled(bool enabled,
+	AdaptiveEffectQualityGovernor::Role role)
+{
+	adaptiveRole = role;
+	adaptiveQualityEnabled = enabled;
+
+	if (enabled)
+		configureAdaptiveQuality();
+	else
+		adaptiveQuality.resetLedger();
+}
+
+bool ParticleSystem::isAdaptiveQualityEnabled() const
+{
+	return adaptiveQualityEnabled;
+}
+
+void ParticleSystem::setAdaptiveEffectRole(AdaptiveEffectQualityGovernor::Role role)
+{
+	adaptiveRole = role;
+	if (adaptiveQualityEnabled)
+		configureAdaptiveQuality();
+}
+
+AdaptiveEffectQualityGovernor::Role ParticleSystem::getAdaptiveEffectRole() const
+{
+	return adaptiveRole;
+}
+
+void ParticleSystem::setAdaptiveQualityTier(AdaptiveEffectQualityGovernor::Tier tier)
+{
+	adaptiveManualTier = tier;
+	adaptiveAutomatic = false;
+	if (adaptiveQualityEnabled)
+		adaptiveQuality.setManualTier(tier);
+}
+
+void ParticleSystem::setAutomaticAdaptiveQuality()
+{
+	adaptiveAutomatic = true;
+	if (adaptiveQualityEnabled)
+		adaptiveQuality.setAutomatic();
+}
+
+void ParticleSystem::recordAdaptiveFrameTime(float frameTimeMs, float deltaSeconds)
+{
+	if (adaptiveQualityEnabled)
+		adaptiveQuality.observeFrame(static_cast<double>(frameTimeMs),
+			static_cast<double>(deltaSeconds));
+}
+
+AdaptiveEffectQualityGovernor::Policy ParticleSystem::getAdaptiveQualityPolicy() const
+{
+	return adaptiveQuality.policy();
+}
+
+AdaptiveEffectQualityGovernor::Stats ParticleSystem::getAdaptiveQualityStats() const
+{
+	return adaptiveQuality.snapshot();
+}
+
+void ParticleSystem::resetAdaptiveQualityStats()
+{
+	adaptiveQuality.resetStatistics();
 }
 
 void ParticleSystem::addParticle(float t)
@@ -871,16 +969,27 @@ void ParticleSystem::reset()
 	activeParticles = 0;
 	life = lifetime;
 	emitCounter = 0;
+	if (adaptiveQualityEnabled)
+		adaptiveQuality.resetLedger();
 }
 
-void ParticleSystem::emit(uint32 num)
+void ParticleSystem::emit(int64 num)
 {
 	if (!active)
 		return;
 
-	num = std::min(num, maxParticles - activeParticles);
+	if (adaptiveQualityEnabled)
+	{
+		const AdaptiveEffectQualityGovernor::Decision decision =
+			adaptiveQuality.acquire(adaptiveProfileId, num);
+		for (uint32_t i = 0; i < decision.acceptedCount; ++i)
+			addParticle(1.0f);
+		return;
+	}
 
-	while (num--)
+	const int64 available = static_cast<int64>(maxParticles) - static_cast<int64>(activeParticles);
+	const uint32 count = static_cast<uint32>(std::max<int64>(0, std::min<int64>(num, available)));
+	for (uint32_t i = 0; i < count; ++i)
 		addParticle(1.0f);
 }
 
@@ -914,8 +1023,12 @@ void ParticleSystem::update(float dt)
 	if (pMem == nullptr || dt == 0.0f)
 		return;
 
+	if (!std::isfinite(dt) || dt < 0.0f)
+		return;
+
 	// Traverse all particles and update.
 	Particle *p = pHead;
+	uint32 removedCount = 0;
 
 	while (p)
 	{
@@ -923,7 +1036,10 @@ void ParticleSystem::update(float dt)
 		p->life -= dt;
 
 		if (p->life <= 0)
+		{
 			p = removeParticle(p);
+			++removedCount;
+		}
 		else
 		{
 			// Temp variables.
@@ -1005,16 +1121,45 @@ void ParticleSystem::update(float dt)
 		}
 	}
 
+	if (adaptiveQualityEnabled)
+		adaptiveQuality.release(adaptiveProfileId, removedCount);
+
 	// Make some more particles.
 	if (active)
 	{
-		float rate = 1.0f / emissionRate; // the amount of time between each particle emit
-		emitCounter += dt;
-		float total = emitCounter - rate;
-		while (emitCounter > rate)
+		if (adaptiveQualityEnabled)
 		{
-			addParticle(1.0f - (emitCounter - rate) / total);
-			emitCounter -= rate;
+			emitCounter += dt;
+			if (std::isfinite(emissionRate) && emissionRate > 0.0f)
+			{
+				const double interval = 1.0 / static_cast<double>(emissionRate);
+				const double dueValue = std::floor(
+					static_cast<double>(emitCounter) / interval + 1.0e-9);
+				const uint32 due = static_cast<uint32>(std::min<double>(
+					dueValue, static_cast<double>(std::numeric_limits<uint32_t>::max())));
+				emitCounter = static_cast<float>(std::max(0.0,
+					static_cast<double>(emitCounter) - dueValue * interval));
+
+				const AdaptiveEffectQualityGovernor::Decision decision =
+					adaptiveQuality.acquire(adaptiveProfileId, static_cast<int64>(due));
+				for (uint32_t i = 0; i < decision.acceptedCount; ++i)
+					addParticle(1.0f);
+			}
+			else
+			{
+				emitCounter = 0.0f;
+			}
+		}
+		else
+		{
+			float rate = 1.0f / emissionRate; // the amount of time between each particle emit
+			emitCounter += dt;
+			float total = emitCounter - rate;
+			while (emitCounter > rate)
+			{
+				addParticle(1.0f - (emitCounter - rate) / total);
+				emitCounter -= rate;
+			}
 		}
 
 		life -= dt;
@@ -1049,6 +1194,9 @@ void ParticleSystem::draw(Graphics *gfx, const Matrix4 &m)
 	bool useQuads = !quads.empty();
 
 	Matrix3 t;
+	const AdaptiveEffectQualityGovernor::Policy adaptivePolicy = adaptiveQualityEnabled
+		? adaptiveQuality.policy()
+		: AdaptiveEffectQualityGovernor::Policy{};
 
 	// set the vertex data for each particle (transformation, texcoords, color)
 	while (p)
@@ -1060,12 +1208,22 @@ void ParticleSystem::draw(Graphics *gfx, const Matrix4 &m)
 		}
 
 		// particle vertices are image vertices transformed by particle info
-		t.setTransformation(p->position.x, p->position.y, p->angle, p->size, p->size, offset.x, offset.y, 0.0f, 0.0f);
+		const float drawSize = p->size * adaptivePolicy.visualScale;
+		t.setTransformation(p->position.x, p->position.y, p->angle, drawSize, drawSize,
+			offset.x, offset.y, 0.0f, 0.0f);
 		t.transformXY(pVerts, positions, 4);
 
 		// Particle colors are stored as floats (0-1) but vertex colors are
 		// unsigned bytes (0-255).
-		Color32 c = toColor32(p->color);
+		Colorf drawColor = p->color;
+		if (adaptiveQualityEnabled)
+		{
+			drawColor.r = std::min(1.0f, drawColor.r * adaptivePolicy.contrastGain);
+			drawColor.g = std::min(1.0f, drawColor.g * adaptivePolicy.contrastGain);
+			drawColor.b = std::min(1.0f, drawColor.b * adaptivePolicy.contrastGain);
+			drawColor.a = std::min(1.0f, std::max(drawColor.a, adaptivePolicy.alphaFloor));
+		}
+		Color32 c = toColor32(drawColor);
 
 		// set the texture coordinate and color data for particle vertices
 		for (int v = 0; v < 4; v++)
